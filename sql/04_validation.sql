@@ -3,7 +3,8 @@
 --
 -- Voraussetzung: 01_schema.sql, 02_test_data.sql und 03_queries.sql
 -- wurden in dieser Reihenfolge ausgeführt (einige Tests prüfen den
--- Zustand nach den Änderungen Q4 bis Q6).
+-- Zustand nach den Änderungen Q4 bis Q6, V62 braucht die View
+-- reassignment_log aus Q13).
 --
 -- Jeder Test schreibt eine Zeile in die temporäre Tabelle testlauf.
 -- Datenänderungen in Tests werden immer zurückgesetzt, die Testdaten
@@ -11,9 +12,9 @@
 -- Am Schluss steht die Übersicht aller Tests.
 --
 -- Teil A  Schlüssel, UNIQUE, CHECK, Fremdschlüssel       V01 - V21
--- Teil B  Trigger                                        V22 - V35
--- Teil C  Abfragen: Grenzfälle und falsche Formulierungen V36 - V53
--- Teil D  bewusste Grenzen des Schemas                   G1  - G5
+-- Teil B  Trigger                                        V22 - V45
+-- Teil C  Abfragen: Grenzfälle und falsche Formulierungen V46 - V67
+-- Teil D  bewusste Grenzen des Schemas                   G1  - G7
 -- =====================================================================
 
 SET client_encoding = 'UTF8';
@@ -26,21 +27,25 @@ SET client_min_messages = warning;
 -- Behauptungen zu den wichtigsten Queries aus 03_queries.sql
 -- (Tatsächlich = Ergebnis unseres Laufs, Details im jeweiligen Test)
 --
--- | Query | Behauptung                                    | Testdaten                                                      | Erwartet                                       | Tatsächlich             | Schluss            |
--- |-------|-----------------------------------------------|----------------------------------------------------------------|------------------------------------------------|-------------------------|--------------------|
--- | Q3    | nur freie Fahrzeuge mit allen Merkmalen       | St. Gallen, Kombi, 05.12. 16-18 Uhr, Kindersitz + Winterreifen | nur 13 (12 ausser Betrieb, 14 ohne Kindersitz) | 13                      | korrekt            |
--- | Q3    | leeres Ergebnis, wenn alles belegt ist        | gleiche Suche 11-15 Uhr (V36)                                  | kein Fahrzeug                                  | kein Fahrzeug           | korrekt            |
--- | Q3    | angrenzende Buchung ist keine Überschneidung  | Buchung 102 endet 16:00, Suche ab 16:00                        | 13 wird gefunden                               | 13                      | korrekt            |
--- | Q3    | mehrere Treffer                               | Wattwil, Kombi, Kindersitz, 08.12. (V39)                       | 21, 22                                         | 21, 22                  | korrekt            |
--- | Q4    | Buchung und Merkmale werden zusammen angelegt | Daniel, Fahrzeug 13, 05.12. 16-18 Uhr                          | Buchung 139, danach Q3 leer                    | 139, Q3 leer (V37, V48) | korrekt            |
--- | Q6    | Trip, km-Stand und Status werden nachgeführt  | Buchung 124, Rückgabe 12:10 mit 9046 km                        | 55.67 / 9046 / completed                       | gleich (V49)            | korrekt            |
--- | Q7    | Stunden zählen im Startmonat, ohne Stornos    | Fahrzeug 14, Buchung 115 über die Monatsgrenze                 | Sep 12 h, Okt 14 h, Nov keine Zeile            | 12 / 14 / keine         | korrekt, Grenze G4 |
--- | Q8    | Summe der Gruppen = Summe aller Fahrten       | 28 Trips (inkl. Q6)                                            | 4158.30                                        | 4158.30 (V50)           | korrekt            |
--- | Q9    | Kategorie ohne Fahrten bleibt mit 0 erhalten  | Elektro-Kleinwagen ohne Fahrzeuge                              | 4 Zeilen                                       | 4 Zeilen (V45)          | korrekt            |
--- | Q10   | Grenze 1000 km inklusive, retired ausgenommen | Fahrzeug 23 genau 1000 km, 24 retired                          | 13, 32, 10, 15, 21, 23                         | gleich (V51)            | korrekt            |
--- | Q11   | keine Vervielfachung durch den Join           | Kombi: 6 Fahrzeuge mit Fahrten, 5 Meldungen                    | 2051 km, 3 schwere                             | gleich (V43)            | korrekt            |
--- | Q13a  | nur nicht benachrichtigte Member              | 4 Umbuchungen, eine mit member_notified false                  | genau Buchung 111                              | 111 (V52)               | korrekt            |
--- | Q14a  | Anti-Join findet Member ohne Buchung          | Jonas hat nie gebucht                                          | Member 10                                      | 10 (V53)                | korrekt            |
+-- | Query | Behauptung                                       | Testdaten                                                      | Erwartet                                       | Tatsächlich             | Schluss            |
+-- |-------|--------------------------------------------------|----------------------------------------------------------------|------------------------------------------------|-------------------------|--------------------|
+-- | Q1    | nur Fahrzeuge in Betrieb, retired fehlt          | Wattwil: 20-23 verfügbar, 24 retired                           | 20, 21, 22, 23                                 | gleich (V64)            | korrekt            |
+-- | Q2    | alle Buchungen eines Members, offene ohne Kosten | Anna: 3 abgeschlossene, 1 künftige Buchung                     | 103, 129, 118, 101 (offen)                     | gleich (V65)            | korrekt            |
+-- | Q3    | nur freie Fahrzeuge mit allen Merkmalen          | St. Gallen, Kombi, 05.12. 16-18 Uhr, Kindersitz + Winterreifen | nur 13 (12 ausser Betrieb, 14 ohne Kindersitz) | 13                      | korrekt            |
+-- | Q3    | leeres Ergebnis, wenn alles belegt ist           | gleiche Suche 11-15 Uhr (V46)                                  | kein Fahrzeug                                  | kein Fahrzeug           | korrekt            |
+-- | Q3    | angrenzende Buchung ist keine Überschneidung     | Buchung 102 endet 16:00, Suche ab 16:00                        | 13 wird gefunden                               | 13                      | korrekt            |
+-- | Q3    | mehrere Treffer                                  | Wattwil, Kombi, Kindersitz, 08.12. (V49)                       | 21, 22                                         | 21, 22                  | korrekt            |
+-- | Q4    | Buchung und Merkmale werden zusammen angelegt    | Daniel, Fahrzeug 13, 05.12. 16-18 Uhr                          | Buchung 139, danach Q3 leer                    | 139, Q3 leer (V47, V58) | korrekt            |
+-- | Q6    | Trip, km-Stand und Status werden nachgeführt     | Buchung 124, Rückgabe 12:10 mit 9046 km                        | 55.67 / 9046 / completed                       | gleich (V59)            | korrekt            |
+-- | Q7    | Stunden zählen im Startmonat, ohne Stornos       | Fahrzeug 14, Buchung 115 über die Monatsgrenze                 | Sep 12 h, Okt 14 h, Nov keine Zeile            | 12 / 14 / keine         | korrekt, Grenze G4 |
+-- | Q8    | richtige Gruppen und Summen                      | St. Gallen / Kombi: Fahrten 109, 110, 112, 114, 115            | 8 Gruppen, 5 Fahrten, 1042.30                  | gleich (V60)            | korrekt            |
+-- | Q9    | Kategorie ohne Fahrten bleibt mit 0 erhalten     | Elektro-Kleinwagen ohne Fahrzeuge                              | 4 Zeilen                                       | 4 Zeilen (V55)          | korrekt            |
+-- | Q10   | Grenze 1000 km inklusive, retired ausgenommen    | Fahrzeug 23 genau 1000 km, 24 retired                          | 13, 32, 10, 15, 21, 23                         | gleich (V61)            | korrekt            |
+-- | Q11   | keine Vervielfachung durch den Join              | Kombi: 6 Fahrzeuge mit Fahrten, 5 Meldungen                    | 2051 km, 3 schwere                             | gleich (V53)            | korrekt            |
+-- | Q12   | Top 3 je Kategorie, weniger wenn es weniger gibt | Transporter hat nur 2 Fahrzeuge                                | 10,11,20 / 14,22,21 / 15,23                    | gleich (V66)            | korrekt            |
+-- | Q13a  | nur nicht benachrichtigte Member                 | 4 Umbuchungen, eine mit member_notified false                  | genau Buchung 111                              | 111 (V62)               | korrekt            |
+-- | Q14a  | Anti-Join findet Member ohne Buchung             | Jonas hat nie gebucht                                          | Member 10                                      | 10 (V63)                | korrekt            |
+-- | Q14b  | EXCEPT findet Fahrzeuge ohne Novemberfahrt       | Fahrt 115 beginnt am 31.10.                                    | 14, 21, 32                                     | gleich (V67)            | korrekt            |
 -- ---------------------------------------------------------------------
 
 
@@ -207,12 +212,18 @@ SELECT pg_temp.erwarte_fehler('V16', 'Trip mit km_end kleiner als km_start', $q$
     VALUES (127, '2026-11-22 10:00', '2026-11-22 14:00', 54200, 54100, 0)
 $q$, '23514');
 
--- Design Log P3: zweite Umbuchung zu derselben Meldung und Buchung.
--- Buchung 111 steht noch auf Fahrzeug 12, der Trigger lässt sie also durch
--- und erst UNIQUE (report_id, booking_id) weist sie ab.
-SELECT pg_temp.erwarte_fehler('V17', 'Zweite Umbuchung zu Meldung 7 und Buchung 111', $q$
+-- Design Log P3: eine Meldung bucht eine Buchung höchstens einmal um.
+-- Bei den bestehenden Umbuchungen greift schon der Trigger (die Buchung
+-- steht nach der Umbuchung nicht mehr auf dem beschädigten Fahrzeug bzw.
+-- ist storniert). UNIQUE (report_id, booking_id) schützt den Moment davor:
+-- Umbuchung protokolliert, Buchung aber noch nicht angepasst.
+SELECT pg_temp.erwarte_fehler('V17', 'Zweite Umbuchung zur selben Meldung und Buchung', $q$
+    INSERT INTO damage_report (reported_at, severity, description, vehicle_id, member_id)
+    VALUES ('2026-12-01 09:00', 'severe', 'Test', 13, 2);
     INSERT INTO reassignment (reassigned_at, report_id, booking_id, new_vehicle_id)
-    VALUES ('2026-11-28 08:00', 7, 111, NULL)
+    VALUES ('2026-12-01 09:10', (SELECT max(report_id) FROM damage_report), 102, NULL);
+    INSERT INTO reassignment (reassigned_at, report_id, booking_id, new_vehicle_id)
+    VALUES ('2026-12-01 09:20', (SELECT max(report_id) FROM damage_report), 102, NULL);
 $q$, '23505');
 
 SELECT pg_temp.erwarte_fehler('V18', 'Fahrzeug mit Buchungen löschen (RESTRICT)', $q$
@@ -334,11 +345,61 @@ SELECT pg_temp.erwarte_fehler('V35', 'Umbuchung einer Buchung, die nicht zum bes
 $q$, 'P0001');
 
 
+SELECT pg_temp.erwarte_fehler('V36', 'Umbuchung einer stornierten Buchung (Meldung 7, Buchung 111)', $q$
+    INSERT INTO reassignment (reassigned_at, report_id, booking_id, new_vehicle_id)
+    VALUES ('2026-11-28 08:00', 7, 111, NULL)
+$q$, 'P0001');
+
+-- Buchung 101 auf Fahrzeug 13 beginnt am 05.12. um 10 Uhr, die Meldung
+-- kommt erst um 15 Uhr: die Buchung läuft bereits und wird nicht umgebucht
+SELECT pg_temp.erwarte_fehler('V37', 'Umbuchung einer Buchung, die vor der Meldung beginnt', $q$
+    INSERT INTO damage_report (reported_at, severity, description, vehicle_id, member_id)
+    VALUES ('2026-12-05 15:00', 'severe', 'Test', 13, 1);
+    INSERT INTO reassignment (reassigned_at, report_id, booking_id, new_vehicle_id)
+    VALUES ('2026-12-05 15:10', (SELECT max(report_id) FROM damage_report), 101, NULL);
+$q$, 'P0001');
+
+-- Regel 2 auf vehicle_feature: Fahrzeug 13 braucht den Kindersitz für
+-- die Buchungen 101 und 139, den Veloträger braucht keine Buchung
+SELECT pg_temp.erwarte_fehler('V38', 'Kindersitz von Fahrzeug 13 entfernen (Buchungen 101, 139)', $q$
+    DELETE FROM vehicle_feature WHERE vehicle_id = 13 AND feature_id = 1
+$q$, 'P0001');
+
+SELECT pg_temp.erwarte_ok('V39', 'Veloträger von Fahrzeug 13 entfernen (von keiner Buchung angefordert)', $q$
+    DELETE FROM vehicle_feature WHERE vehicle_id = 13 AND feature_id = 3
+$q$);
+
+-- Regel 4: Schäden und Umbuchungen bleiben unverändert
+SELECT pg_temp.erwarte_fehler('V40', 'Schadensmeldung löschen', $q$
+    DELETE FROM damage_report WHERE report_id = 1
+$q$, 'P0001');
+
+SELECT pg_temp.erwarte_fehler('V41', 'Schweregrad einer Schadensmeldung ändern', $q$
+    UPDATE damage_report SET severity = 'minor' WHERE report_id = 7
+$q$, 'P0001');
+
+SELECT pg_temp.erwarte_fehler('V42', 'Umbuchung löschen', $q$
+    DELETE FROM reassignment WHERE reassignment_id = 3
+$q$, 'P0001');
+
+SELECT pg_temp.erwarte_fehler('V43', 'Ersatzfahrzeug einer Umbuchung nachträglich ändern', $q$
+    UPDATE reassignment SET new_vehicle_id = 14 WHERE reassignment_id = 3
+$q$, 'P0001');
+
+SELECT pg_temp.erwarte_ok('V44', 'Karin wurde benachrichtigt: member_notified von false auf true', $q$
+    UPDATE reassignment SET member_notified = true WHERE reassignment_id = 4
+$q$, $q$ SELECT member_notified FROM reassignment WHERE reassignment_id = 4 $q$);
+
+SELECT pg_temp.erwarte_fehler('V45', 'member_notified von true zurück auf false', $q$
+    UPDATE reassignment SET member_notified = false WHERE reassignment_id = 3
+$q$, 'P0001');
+
+
 -- =====================================================================
 -- Teil C: Abfragen
 -- =====================================================================
 
--- V36 - V40: Q3 mit verschiedenen Suchparametern. Gleiche Logik wie Q3,
+-- V46 - V50: Q3 mit verschiedenen Suchparametern. Gleiche Logik wie Q3,
 -- aber mehrere Suchen auf einmal (eine Zeile pro Fall).
 CREATE TEMP TABLE q3_faelle AS
 WITH params (fall, station_id, category_name, wanted_start, wanted_end, features) AS (
@@ -371,20 +432,20 @@ SELECT p.fall,
        ) AS treffer
 FROM params p;
 
-SELECT pg_temp.vergleiche('V36', 'Q3 leeres Ergebnis: St. Gallen, Kombi, 05.12. 11-15 Uhr',
+SELECT pg_temp.vergleiche('V46', 'Q3 leeres Ergebnis: St. Gallen, Kombi, 05.12. 11-15 Uhr',
     '(leer)', (SELECT treffer FROM q3_faelle WHERE fall = 'leer'));
-SELECT pg_temp.vergleiche('V37', 'Q3 nach der Buchung aus Q4: 16-18 Uhr ist jetzt belegt',
+SELECT pg_temp.vergleiche('V47', 'Q3 nach der Buchung aus Q4: 16-18 Uhr ist jetzt belegt',
     '(leer)', (SELECT treffer FROM q3_faelle WHERE fall = 'nach_Q4'));
-SELECT pg_temp.vergleiche('V38', 'Q3 genau ein Treffer: Wattwil, Kombi mit Kindersitz, 06.12. 8-12 Uhr',
+SELECT pg_temp.vergleiche('V48', 'Q3 genau ein Treffer: Wattwil, Kombi mit Kindersitz, 06.12. 8-12 Uhr',
     '22', (SELECT treffer FROM q3_faelle WHERE fall = 'einer'));
-SELECT pg_temp.vergleiche('V39', 'Q3 mehrere Treffer: Wattwil, Kombi mit Kindersitz, 08.12. 10-14 Uhr',
+SELECT pg_temp.vergleiche('V49', 'Q3 mehrere Treffer: Wattwil, Kombi mit Kindersitz, 08.12. 10-14 Uhr',
     '21,22', (SELECT treffer FROM q3_faelle WHERE fall = 'mehrere'));
-SELECT pg_temp.vergleiche('V40', 'Q3 Merkmal, das kein Fahrzeug hat (Rollstuhlrampe)',
+SELECT pg_temp.vergleiche('V50', 'Q3 Merkmal, das kein Fahrzeug hat (Rollstuhlrampe)',
     '(leer)', (SELECT treffer FROM q3_faelle WHERE fall = 'rampe'));
 
 -- Duplikate im Ergebnis: "Wer hat schon einen Kombi gebucht?" liefert ohne
 -- DISTINCT eine Zeile pro Buchung und nicht pro Person
-SELECT pg_temp.vergleiche('V41', 'Kombi-Bucher: Zeilen ohne DISTINCT / Personen mit DISTINCT',
+SELECT pg_temp.vergleiche('V51', 'Kombi-Bucher: Zeilen ohne DISTINCT / Personen mit DISTINCT',
     '20 / 9',
     (SELECT count(*) || ' / ' || count(DISTINCT b.member_id)
      FROM booking b
@@ -393,7 +454,7 @@ SELECT pg_temp.vergleiche('V41', 'Kombi-Bucher: Zeilen ohne DISTINCT / Personen 
 
 -- NULL in new_vehicle_id: COUNT(*) zählt alle Umbuchungen, COUNT(Spalte)
 -- nur die mit Ersatzfahrzeug; die Differenz sind die Stornierungen
-SELECT pg_temp.vergleiche('V42', 'Umbuchungen gesamt / mit Ersatzfahrzeug / storniert',
+SELECT pg_temp.vergleiche('V52', 'Umbuchungen gesamt / mit Ersatzfahrzeug / storniert',
     '4 / 3 / 1',
     (SELECT count(*) || ' / ' || count(new_vehicle_id) || ' / ' || (count(*) - count(new_vehicle_id))
      FROM reassignment));
@@ -402,7 +463,7 @@ SELECT pg_temp.vergleiche('V42', 'Umbuchungen gesamt / mit Ersatzfahrzeug / stor
 -- Query zusammen gejoint, erscheint jeder Trip einmal pro Meldung seines
 -- Fahrzeugs und jede Meldung einmal pro Trip. Q11 aggregiert deshalb
 -- zuerst getrennt in zwei CTEs.
-SELECT pg_temp.vergleiche('V43', 'Kombi: km und schwere Schäden, korrekt (Q11) gegen naiven Join',
+SELECT pg_temp.vergleiche('V53', 'Kombi: km und schwere Schäden, korrekt (Q11) gegen naiven Join',
     'korrekt 2051 km / 3 schwere, naiv 2521 km / 7 schwere',
     (SELECT 'korrekt ' || q.km || ' km / ' || q.schwere || ' schwere, naiv '
             || n.km || ' km / ' || n.schwere || ' schwere'
@@ -430,7 +491,7 @@ SELECT pg_temp.vergleiche('V43', 'Kombi: km und schwere Schäden, korrekt (Q11) 
 -- "Welche Fahrzeuge waren noch nie Ersatzfahrzeug?" new_vehicle_id ist
 -- bei Stornierungen NULL. x NOT IN (13, 21, 22, NULL) ist für kein x
 -- TRUE, sondern UNKNOWN, deshalb liefert NOT IN gar keine Zeilen.
-SELECT pg_temp.vergleiche('V44', 'Nie Ersatzfahrzeug: NOT IN (falsch) / NOT EXISTS (richtig)',
+SELECT pg_temp.vergleiche('V54', 'Nie Ersatzfahrzeug: NOT IN (falsch) / NOT EXISTS (richtig)',
     '0 / 12',
     (SELECT (SELECT count(*) FROM vehicle v
              WHERE v.vehicle_id NOT IN (SELECT r.new_vehicle_id FROM reassignment r))
@@ -441,7 +502,7 @@ SELECT pg_temp.vergleiche('V44', 'Nie Ersatzfahrzeug: NOT IN (falsch) / NOT EXIS
 -- Plausibel, aber falsch (c): Zeitfilter im WHERE statt in der
 -- ON-Bedingung macht den LEFT JOIN von Q9 zu einem INNER JOIN, die
 -- Kategorie ohne Fahrten verschwindet (NULL >= Datum ist UNKNOWN)
-SELECT pg_temp.vergleiche('V45', 'Q9 Zeilen: Filter in ON (richtig) / Filter in WHERE (falsch)',
+SELECT pg_temp.vergleiche('V55', 'Q9 Zeilen: Filter in ON (richtig) / Filter in WHERE (falsch)',
     '4 / 3',
     (SELECT
         (SELECT count(*) FROM (
@@ -467,7 +528,7 @@ SELECT pg_temp.vergleiche('V45', 'Q9 Zeilen: Filter in ON (richtig) / Filter in 
 -- Plausibel, aber falsch (d): IN statt relationaler Division. Gesucht
 -- sind Kombis in St. Gallen mit Anhängerkupplung UND Veloträger (wie
 -- Buchung 111). IN liefert jedes Fahrzeug mit mindestens einem Merkmal.
-SELECT pg_temp.vergleiche('V46', 'Anhängerkupplung und Veloträger: IN (falsch) / Division (richtig)',
+SELECT pg_temp.vergleiche('V56', 'Anhängerkupplung und Veloträger: IN (falsch) / Division (richtig)',
     '12,13,14 / 12',
     (SELECT
         (SELECT string_agg(DISTINCT v.vehicle_id::text, ',')
@@ -492,7 +553,7 @@ SELECT pg_temp.vergleiche('V46', 'Anhängerkupplung und Veloträger: IN (falsch)
 -- am 05.12. von 8 bis 10 Uhr frei? BETWEEN schliesst die Grenzen ein,
 -- Buchung 101 beginnt um 10:00 und gilt fälschlich als Konflikt. Richtig
 -- ist der halboffene Vergleich wie in Q3 und im EXCLUDE-Constraint.
-SELECT pg_temp.vergleiche('V47', 'Fahrzeug 13, 05.12. 8-10 Uhr: BETWEEN (falsch) / halboffen (richtig)',
+SELECT pg_temp.vergleiche('V57', 'Fahrzeug 13, 05.12. 8-10 Uhr: BETWEEN (falsch) / halboffen (richtig)',
     'belegt / frei',
     (SELECT
         CASE WHEN EXISTS (
@@ -510,7 +571,7 @@ SELECT pg_temp.vergleiche('V47', 'Fahrzeug 13, 05.12. 8-10 Uhr: BETWEEN (falsch)
              THEN 'belegt' ELSE 'frei' END));
 
 -- Erwartete Ergebnisse der übrigen zentralen Queries
-SELECT pg_temp.vergleiche('V48', 'Q4 hat Buchung 139 mit Kindersitz und Winterreifen angelegt',
+SELECT pg_temp.vergleiche('V58', 'Q4 hat Buchung 139 mit Kindersitz und Winterreifen angelegt',
     '139: Kindersitz, Winterreifen',
     (SELECT b.booking_id || ': ' || string_agg(f.name, ', ' ORDER BY f.name)
      FROM booking b
@@ -519,7 +580,7 @@ SELECT pg_temp.vergleiche('V48', 'Q4 hat Buchung 139 mit Kindersitz und Winterre
      WHERE b.member_id = 4 AND b.vehicle_id = 13 AND b.start_time = TIMESTAMPTZ '2026-12-05 16:00'
      GROUP BY b.booking_id));
 
-SELECT pg_temp.vergleiche('V49', 'Q6: Trip 124 abgerechnet, Fahrzeug 20 nachgeführt, Buchung abgeschlossen',
+SELECT pg_temp.vergleiche('V59', 'Q6: Trip 124 abgerechnet, Fahrzeug 20 nachgeführt, Buchung abgeschlossen',
     '55.67 / 9046 / completed',
     (SELECT t.cost || ' / ' || v.current_km || ' / ' || b.status
      FROM trip t
@@ -527,33 +588,84 @@ SELECT pg_temp.vergleiche('V49', 'Q6: Trip 124 abgerechnet, Fahrzeug 20 nachgef�
      JOIN vehicle v ON v.vehicle_id = b.vehicle_id
      WHERE t.booking_id = 124));
 
-SELECT pg_temp.vergleiche('V50', 'Q8: Summe über alle Gruppen = Summe aller Trip-Kosten',
-    (SELECT sum(cost)::text FROM trip),
-    (SELECT sum(umsatz)::text FROM (
-        SELECT sum(t.cost) AS umsatz
+-- Erwartungswert von Hand aus den Testdaten: St. Gallen, Kombi hat die
+-- Fahrten 109 (91.13), 110 (133.17), 112 (301.00), 114 (274.00) und
+-- 115 (243.00), zusammen 1042.30. Beispiel 109: 3.83 h * 10.00 + 88 km * 0.60
+SELECT pg_temp.vergleiche('V60', 'Q8: Gruppen und Umsatz St. Gallen / Kombi',
+    '8 Gruppen, St. Gallen Bahnhof / Kombi: 5 Fahrten, 1042.30',
+    (SELECT count(*) || ' Gruppen, ' || string_agg(
+                CASE WHEN station = 'St. Gallen Bahnhof' AND kategorie = 'Kombi'
+                     THEN station || ' / ' || kategorie || ': ' || fahrten || ' Fahrten, ' || umsatz END, '')
+     FROM (
+        SELECT s.name AS station, c.name AS kategorie, count(*) AS fahrten, sum(t.cost) AS umsatz
         FROM trip t
-        JOIN booking b ON b.booking_id = t.booking_id
-        JOIN vehicle v ON v.vehicle_id = b.vehicle_id
-        GROUP BY v.station_id, v.category_id) g));
+        JOIN booking  b ON b.booking_id  = t.booking_id
+        JOIN vehicle  v ON v.vehicle_id  = b.vehicle_id
+        JOIN station  s ON s.station_id  = v.station_id
+        JOIN category c ON c.category_id = v.category_id
+        GROUP BY s.station_id, s.name, c.category_id, c.name) g));
 
-SELECT pg_temp.vergleiche('V51', 'Q10: Servicefällige Fahrzeuge, Grenze 1000 km inklusive, ohne retired',
+SELECT pg_temp.vergleiche('V61', 'Q10: Servicefällige Fahrzeuge, Grenze 1000 km inklusive, ohne retired',
     '13,32,10,15,21,23',
     (SELECT string_agg(vehicle_id::text, ',' ORDER BY next_service_km - current_km, vehicle_id)
      FROM vehicle
      WHERE status <> 'retired'
        AND next_service_km - current_km <= 1000));
 
-SELECT pg_temp.vergleiche('V52', 'Q13a: Offene Benachrichtigungen',
+SELECT pg_temp.vergleiche('V62', 'Q13a: Offene Benachrichtigungen',
     '111 (storniert)',
     (SELECT string_agg(booking_id || ' (' || ergebnis || ')', ', ')
      FROM reassignment_log
      WHERE NOT member_notified));
 
-SELECT pg_temp.vergleiche('V53', 'Q14a: Member ohne Buchung',
+SELECT pg_temp.vergleiche('V63', 'Q14a: Member ohne Buchung',
     '10',
     (SELECT string_agg(m.member_id::text, ',')
      FROM member m
      WHERE NOT EXISTS (SELECT 1 FROM booking b WHERE b.member_id = m.member_id)));
+
+
+SELECT pg_temp.vergleiche('V64', 'Q1: Fahrzeuge in Betrieb in Wattwil, ohne retired',
+    '20,21,22,23',
+    (SELECT string_agg(vehicle_id::text, ',' ORDER BY category_id, plate)
+     FROM vehicle
+     WHERE station_id = 2 AND status = 'available'));
+
+SELECT pg_temp.vergleiche('V65', 'Q2: Buchungen von Anna, nach Beginn sortiert, offene Fahrt ohne Kosten',
+    '103 (61.00), 129 (315.50), 118 (238.00), 101 (offen)',
+    (SELECT string_agg(b.booking_id || ' (' || coalesce(t.cost::text, 'offen') || ')', ', ' ORDER BY b.start_time)
+     FROM member m
+     JOIN booking b ON b.member_id = m.member_id
+     LEFT JOIN trip t ON t.booking_id = b.booking_id
+     WHERE m.email = 'anna.meier@example.ch'));
+
+SELECT pg_temp.vergleiche('V66', 'Q12: Top 3 nach Umsatz je Kategorie',
+    'Kleinwagen: 10,11,20 | Kombi: 14,22,21 | Transporter: 15,23',
+    (SELECT string_agg(kategorie || ': ' || fahrzeuge, ' | ' ORDER BY kategorie)
+     FROM (
+        SELECT c.name AS kategorie, string_agg(rk.vehicle_id::text, ',' ORDER BY rk.rang, rk.vehicle_id) AS fahrzeuge
+        FROM (
+            SELECT v.vehicle_id, v.category_id,
+                   RANK() OVER (PARTITION BY v.category_id ORDER BY sum(t.cost) DESC) AS rang
+            FROM trip t
+            JOIN booking b ON b.booking_id = t.booking_id
+            JOIN vehicle v ON v.vehicle_id = b.vehicle_id
+            GROUP BY v.vehicle_id, v.category_id) rk
+        JOIN category c ON c.category_id = rk.category_id
+        WHERE rk.rang <= 3
+        GROUP BY c.name) x));
+
+SELECT pg_temp.vergleiche('V67', 'Q14b: Fahrzeuge in Betrieb ohne Fahrt im November',
+    '14,21,32',
+    (SELECT string_agg(vehicle_id::text, ',' ORDER BY vehicle_id)
+     FROM (
+        SELECT vehicle_id FROM vehicle WHERE status <> 'retired'
+        EXCEPT
+        SELECT b.vehicle_id
+        FROM trip t
+        JOIN booking b ON b.booking_id = t.booking_id
+        WHERE t.actual_start >= TIMESTAMPTZ '2026-11-01'
+          AND t.actual_start <  TIMESTAMPTZ '2026-12-01') x));
 
 
 -- =====================================================================
@@ -569,7 +681,9 @@ SELECT pg_temp.erwarte_ok('G1', 'Grenze: Buchung auf Fahrzeug 32 (ausser Betrieb
     VALUES ('2026-12-20 10:00', '2026-12-20 12:00', 2, 32)
 $q$);
 
--- G2: Trip und Buchungsstatus werden nicht gegeneinander geprüft
+-- G2: Trip und Buchung werden nicht gegeneinander geprüft: weder der
+-- Status der Buchung noch, ob km_start zum Kilometerstand des Fahrzeugs
+-- passt. Das stellt der Ablauf in Q6 sicher, nicht das Schema.
 SELECT pg_temp.erwarte_ok('G2', 'Grenze: Trip zur stornierten Buchung 127 wird angenommen', $q$
     INSERT INTO trip (booking_id, actual_start, actual_end, km_start, km_end, cost)
     VALUES (127, '2026-11-22 10:00', '2026-11-22 14:00', 54200, 54250, 70.00)
@@ -605,6 +719,27 @@ SELECT pg_temp.vergleiche('G5', 'Nachrechnung: Trips, deren cost nicht zu den Ta
      JOIN category c ON c.category_id = v.category_id
      WHERE t.cost <> round(extract(epoch FROM t.actual_end - t.actual_start) / 3600 * c.hourly_rate
                            + (t.km_end - t.km_start) * c.km_rate, 2)));
+
+
+-- G6: Umbuchung und Buchung werden nicht gegeneinander geprüft. Die
+-- Umbuchung wird protokolliert, die Buchung bleibt aber auf dem alten
+-- Fahrzeug, wenn das UPDATE danach fehlt. Ein einfacher Vergleich
+-- booking.vehicle_id = new_vehicle_id ginge nicht, weil eine Buchung
+-- mehrfach umgebucht werden kann (Buchung 131). Beides muss in einer
+-- Transaktion laufen, das ist Thema von P5.
+SELECT pg_temp.erwarte_ok('G6', 'Grenze: Umbuchung auf 14 protokolliert, Buchung 102 bleibt auf 13', $q$
+    INSERT INTO damage_report (reported_at, severity, description, vehicle_id, member_id)
+    VALUES ('2026-12-01 09:00', 'severe', 'Test', 13, 2);
+    INSERT INTO reassignment (reassigned_at, report_id, booking_id, new_vehicle_id)
+    VALUES ('2026-12-01 09:10', (SELECT max(report_id) FROM damage_report), 102, 14);
+$q$, $q$ SELECT vehicle_id = 13 FROM booking WHERE booking_id = 102 $q$);
+
+-- G7: Für das Ausmustern eines Fahrzeugs mit künftigen Buchungen gibt es
+-- in P1 bis P3 keine Regel. Die Datenbank nimmt es an, die Buchungen
+-- bleiben bestehen.
+SELECT pg_temp.erwarte_ok('G7', 'Grenze: Fahrzeug 13 mit bestätigten Buchungen wird ausgemustert', $q$
+    UPDATE vehicle SET status = 'retired', plate = NULL WHERE vehicle_id = 13
+$q$, $q$ SELECT EXISTS (SELECT 1 FROM booking WHERE vehicle_id = 13 AND status = 'confirmed') $q$);
 
 
 -- =====================================================================

@@ -17,10 +17,13 @@ SET search_path TO carsharing, public;
 
 
 -- ---------------------------------------------------------------------
--- Q1 | Verfügbare Fahrzeuge einer Station (Flottenteam)
--- Frage:     Welche Fahrzeuge stehen an der Station Wattwil zur Verfügung?
+-- Q1 | Fahrzeuge in Betrieb an einer Station (Flottenteam)
+-- Frage:     Welche Fahrzeuge der Station Wattwil sind in Betrieb, also
+--            weder ausser Betrieb noch ausgemustert? Ob ein Fahrzeug in
+--            einem bestimmten Zeitfenster frei ist, beantwortet erst Q3.
 -- Technik:   einfacher Filter und Sortierung
--- Erwartet:  Fahrzeuge 20, 21, 22, 23; das ausgemusterte Fahrzeug 24 fehlt
+-- Erwartet:  Fahrzeuge 20, 21, 22, 23; das ausgemusterte Fahrzeug 24 fehlt.
+--            Fahrzeug 20 erscheint, obwohl es am Stichtag 8-12 Uhr gebucht ist.
 -- ---------------------------------------------------------------------
 SELECT vehicle_id, plate, category_id, current_km
 FROM vehicle
@@ -247,7 +250,7 @@ ORDER BY s.name, umsatz DESC;
 --            wenn es keine Fahrten gab?
 -- Technik:   LEFT JOIN-Kette ab category, Zeitfilter in der ON-Bedingung
 --            und nicht im WHERE (sonst verschwindet die Kategorie ohne
---            Fahrten wieder, siehe V45 in 04), COALESCE für 0 statt NULL
+--            Fahrten wieder, siehe V55 in 04), COALESCE für 0 statt NULL
 -- Erwartet:  4 Zeilen, Elektro-Kleinwagen mit 0 Fahrten und Umsatz 0
 -- ---------------------------------------------------------------------
 SELECT c.name                      AS kategorie,
@@ -290,7 +293,7 @@ ORDER BY km_bis_service, v.vehicle_id;
 -- Frage:     Welche Kategorie hat die meisten schweren Schäden pro 1000
 --            gefahrene Kilometer?
 -- Technik:   zwei CTEs, die je für sich aggregieren (sonst vervielfacht
---            der Join Trips x Meldungen die Kilometer, siehe V43 in 04),
+--            der Join Trips x Meldungen die Kilometer, siehe V53 in 04),
 --            bedingte Aggregation mit SUM(CASE ...), NULLIF gegen
 --            Division durch 0
 -- Erwartet:  Kombi 3 schwere auf 2051 km (1.463), Kleinwagen 1 auf
@@ -411,7 +414,7 @@ ORDER BY reassigned_at;
 
 -- Q14a: Welche Member haben noch nie gebucht?
 -- NOT EXISTS statt NOT IN, weil NOT IN bei NULL in der Unterabfrage kein
--- Ergebnis mehr liefert (siehe V44 in 04).
+-- Ergebnis mehr liefert (siehe V54 in 04).
 -- Erwartet: Jonas Ammann
 SELECT m.member_id, m.first_name, m.last_name, m.email
 FROM member m

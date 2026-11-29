@@ -11,9 +11,15 @@
 -- liefern die Queries immer dasselbe Ergebnis, unabhängig von now().
 --
 -- Die IDs werden mit OVERRIDING SYSTEM VALUE fest vergeben, damit die
--- Beispiele aus dem Design Log (Fahrzeug 12, Buchung 101, Meldung 7)
--- direkt wiederzufinden sind. Am Schluss werden die Sequenzen
--- nachgeführt, damit neue Zeilen danach normal nummeriert werden.
+-- Beispiele aus dem Design Log P3 soweit möglich wiederzufinden sind
+-- (Fahrzeug 12, Buchung 101, Meldung 7, SG 123456 auf Fahrzeug 30).
+-- Abweichungen, weil sich die Beispiele im Design Log gegenseitig
+-- ausschliessen: Fahrzeug 12 ist nicht ausgemustert, sondern nach
+-- Meldung 7 ausser Betrieb (ausgemustert sind 16 und 24). Das Beispiel
+-- 10-14 / 13-15 / 14-16 Uhr wird deshalb auf Fahrzeug 13 geprüft, wohin
+-- Buchung 101 umgebucht wurde.
+-- Am Schluss werden die Sequenzen nachgeführt, damit neue Zeilen danach
+-- normal nummeriert werden.
 -- =====================================================================
 
 SET client_encoding = 'UTF8';

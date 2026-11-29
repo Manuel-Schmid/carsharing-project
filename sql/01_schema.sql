@@ -113,7 +113,8 @@ CREATE TABLE booking (
     CONSTRAINT fk_booking_vehicle FOREIGN KEY (vehicle_id)
         REFERENCES vehicle (vehicle_id) ON DELETE RESTRICT ON UPDATE NO ACTION,
     -- keine zwei nicht stornierten Buchungen desselben Fahrzeugs mit
-    -- überlappendem Zeitraum; tstzrange ist standardmässig [start, end),
+    -- überlappendem Zeitraum (wie P3: bestätigte und abgeschlossene, P2
+    -- nennt nur bestätigte); tstzrange ist standardmässig [start, end),
     -- 10-14 Uhr und 14-16 Uhr gelten daher nicht als Überschneidung
     CONSTRAINT excl_booking_overlap EXCLUDE USING gist (
         vehicle_id WITH =,
@@ -241,9 +242,10 @@ CREATE TRIGGER trg_booking_member
 
 -- Regel 2: Das Fahrzeug einer bestätigten Buchung besitzt alle Merkmale,
 -- die in booking_feature angefordert werden. Die Regel betrifft drei
--- Tabellen. Weil eine Buchung zuerst angelegt wird und die Merkmale erst
--- danach dazukommen, wird sie als Constraint-Trigger erst beim COMMIT
--- geprüft (DEFERRABLE INITIALLY DEFERRED).
+-- Tabellen (booking, booking_feature, vehicle_feature) und wird deshalb
+-- an allen drei geprüft. Weil eine Buchung zuerst angelegt wird und die
+-- Merkmale erst danach dazukommen, laufen die Prüfungen als
+-- Constraint-Trigger erst beim COMMIT (DEFERRABLE INITIALLY DEFERRED).
 CREATE FUNCTION check_booking_features() RETURNS trigger
 LANGUAGE plpgsql AS $$
 DECLARE
@@ -285,35 +287,76 @@ CREATE CONSTRAINT TRIGGER trg_booking_vehicle_check
     EXECUTE FUNCTION check_booking_features();
 
 
+-- Merkmal wird einem Fahrzeug weggenommen: alle bestätigten Buchungen
+-- dieses Fahrzeugs müssen ihre angeforderten Merkmale weiterhin haben
+CREATE FUNCTION check_vehicle_feature_removal() RETURNS trigger
+LANGUAGE plpgsql AS $$
+DECLARE
+    affected TEXT;
+BEGIN
+    SELECT string_agg(DISTINCT b.booking_id::text, ', ') INTO affected
+    FROM booking b
+    JOIN booking_feature bf ON bf.booking_id = b.booking_id
+    WHERE b.vehicle_id = OLD.vehicle_id
+      AND b.status = 'confirmed'
+      AND NOT EXISTS (
+          SELECT 1
+          FROM vehicle_feature vf
+          WHERE vf.vehicle_id = b.vehicle_id
+            AND vf.feature_id = bf.feature_id
+      );
+
+    IF affected IS NOT NULL THEN
+        RAISE EXCEPTION 'Merkmal wird von bestätigten Buchungen für Fahrzeug % benötigt (Buchungen: %)',
+            OLD.vehicle_id, affected;
+    END IF;
+    RETURN NULL;
+END;
+$$;
+
+CREATE CONSTRAINT TRIGGER trg_vehicle_feature_check
+    AFTER UPDATE OR DELETE ON vehicle_feature
+    DEFERRABLE INITIALLY DEFERRED
+    FOR EACH ROW
+    EXECUTE FUNCTION check_vehicle_feature_removal();
+
+
 -- Regel 3: Umbuchungen werden nur durch schwere Schäden ausgelöst und
--- betreffen nur Buchungen des beschädigten Fahrzeugs. Das Ersatzfahrzeug
--- ist ein anderes, verfügbares Fahrzeug derselben Kategorie und Heimstation.
--- NULL als new_vehicle_id bedeutet Stornierung und ist erlaubt.
+-- betreffen nur bestätigte Buchungen des beschädigten Fahrzeugs, die nach
+-- der Meldung beginnen (P2, Annahme "Austausch bei schweren Schäden").
+-- Das Ersatzfahrzeug ist ein anderes, verfügbares Fahrzeug derselben
+-- Kategorie und Heimstation. NULL als new_vehicle_id bedeutet Stornierung.
+-- Geprüft wird nur beim Anlegen, ändern lässt sich eine Umbuchung danach
+-- nicht mehr (siehe Regel 4).
 CREATE FUNCTION check_reassignment() RETURNS trigger
 LANGUAGE plpgsql AS $$
 DECLARE
-    d       damage_report%ROWTYPE;
-    old_v   vehicle%ROWTYPE;
-    new_v   vehicle%ROWTYPE;
-    b_vehicle BIGINT;
+    d      damage_report%ROWTYPE;
+    b      booking%ROWTYPE;
+    old_v  vehicle%ROWTYPE;
+    new_v  vehicle%ROWTYPE;
 BEGIN
     SELECT * INTO d FROM damage_report WHERE report_id = NEW.report_id;
-    IF NOT FOUND THEN
+    SELECT * INTO b FROM booking WHERE booking_id = NEW.booking_id;
+    IF d.report_id IS NULL OR b.booking_id IS NULL THEN
         RETURN NEW;  -- meldet der Fremdschlüssel
     END IF;
 
     IF d.severity <> 'severe' THEN
         RAISE EXCEPTION 'Meldung % ist kein schwerer Schaden, keine Umbuchung möglich', NEW.report_id;
     END IF;
-
-    -- beim Anlegen muss die Buchung noch auf das beschädigte Fahrzeug zeigen,
+    IF b.status <> 'confirmed' THEN
+        RAISE EXCEPTION 'Buchung % ist nicht bestätigt (Status %), keine Umbuchung möglich',
+            NEW.booking_id, b.status;
+    END IF;
+    IF b.start_time <= d.reported_at THEN
+        RAISE EXCEPTION 'Buchung % beginnt nicht nach der Meldung %', NEW.booking_id, NEW.report_id;
+    END IF;
+    -- die Buchung zeigt beim Anlegen noch auf das beschädigte Fahrzeug,
     -- danach wird booking.vehicle_id auf das Ersatzfahrzeug gesetzt
-    IF TG_OP = 'INSERT' THEN
-        SELECT vehicle_id INTO b_vehicle FROM booking WHERE booking_id = NEW.booking_id;
-        IF b_vehicle IS DISTINCT FROM d.vehicle_id THEN
-            RAISE EXCEPTION 'Buchung % gehört nicht zum beschädigten Fahrzeug %',
-                NEW.booking_id, d.vehicle_id;
-        END IF;
+    IF b.vehicle_id <> d.vehicle_id THEN
+        RAISE EXCEPTION 'Buchung % gehört nicht zum beschädigten Fahrzeug %',
+            NEW.booking_id, d.vehicle_id;
     END IF;
 
     IF NEW.new_vehicle_id IS NOT NULL THEN
@@ -342,6 +385,42 @@ END;
 $$;
 
 CREATE TRIGGER trg_reassignment_check
-    BEFORE INSERT OR UPDATE OF report_id, booking_id, new_vehicle_id ON reassignment
+    BEFORE INSERT ON reassignment
     FOR EACH ROW
     EXECUTE FUNCTION check_reassignment();
+
+
+-- Regel 4: Schadensmeldungen und Umbuchungen werden nie gelöscht oder
+-- überschrieben (P2, Nachvollziehbarkeit). Einzige Ausnahme: bei einer
+-- Umbuchung darf member_notified von false auf true gesetzt werden,
+-- sobald der Member informiert wurde.
+-- TRUNCATE und DROP durch den Administrator sind damit nicht abgedeckt.
+CREATE FUNCTION protect_history() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+    -- getrennte IFs, weil damage_report keine Spalte member_notified hat
+    IF TG_TABLE_NAME = 'reassignment' AND TG_OP = 'UPDATE' THEN
+        IF NOT OLD.member_notified AND NEW.member_notified
+           AND NEW.reassignment_id = OLD.reassignment_id
+           AND NEW.reassigned_at   = OLD.reassigned_at
+           AND NEW.report_id       = OLD.report_id
+           AND NEW.booking_id      = OLD.booking_id
+           AND NEW.new_vehicle_id IS NOT DISTINCT FROM OLD.new_vehicle_id THEN
+            RETURN NEW;
+        END IF;
+    END IF;
+
+    RAISE EXCEPTION '% auf % ist nicht erlaubt, Einträge bleiben zur Nachvollziehbarkeit unverändert',
+        TG_OP, TG_TABLE_NAME;
+END;
+$$;
+
+CREATE TRIGGER trg_damage_report_protect
+    BEFORE UPDATE OR DELETE ON damage_report
+    FOR EACH ROW
+    EXECUTE FUNCTION protect_history();
+
+CREATE TRIGGER trg_reassignment_protect
+    BEFORE UPDATE OR DELETE ON reassignment
+    FOR EACH ROW
+    EXECUTE FUNCTION protect_history();
