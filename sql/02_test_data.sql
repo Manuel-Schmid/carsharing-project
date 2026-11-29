@@ -6,6 +6,9 @@
 -- gezielt normale Fälle, Grenzfälle und die Fehlerfälle aus
 -- 04_validation.sql ab. Grenzfälle sind mit [GF] markiert.
 --
+-- Das Skript ist für einen Lauf direkt nach 01_schema.sql gedacht. Ein
+-- zweiter Lauf scheitert an den festen IDs, dann zuerst 01 neu ausführen.
+--
 -- Stichtag aller Auswertungen: Dienstag, 01.12.2026, 10:00 Uhr.
 -- Buchungen davor sind Vergangenheit, Buchungen danach Zukunft. Damit
 -- liefern die Queries immer dasselbe Ergebnis, unabhängig von now().

@@ -211,6 +211,8 @@ CREATE TABLE booking_feature (
 
 -- Regel 1: Nur nicht gesperrte Member mit gültigem Führerausweis dürfen
 -- buchen. Der Ausweis muss am Tag des Buchungsbeginns noch gültig sein.
+-- Der Tag wird in Schweizer Zeit bestimmt, damit das Ergebnis nicht von
+-- der Zeitzone der Sitzung abhängt.
 -- Geprüft wird nur bei bestätigten Buchungen, damit alte Buchungen
 -- abgeschlossen werden können, auch wenn der Member inzwischen gesperrt ist.
 CREATE FUNCTION check_booking_member() RETURNS trigger
@@ -225,9 +227,9 @@ BEGIN
     IF m.is_blocked THEN
         RAISE EXCEPTION 'Member % ist gesperrt und darf nicht buchen', NEW.member_id;
     END IF;
-    IF m.licence_valid_until < NEW.start_time::date THEN
+    IF m.licence_valid_until < (NEW.start_time AT TIME ZONE 'Europe/Zurich')::date THEN
         RAISE EXCEPTION 'Führerausweis von Member % ist am % nicht mehr gültig (gültig bis %)',
-            NEW.member_id, NEW.start_time::date, m.licence_valid_until;
+            NEW.member_id, (NEW.start_time AT TIME ZONE 'Europe/Zurich')::date, m.licence_valid_until;
     END IF;
     RETURN NEW;
 END;
@@ -351,6 +353,9 @@ BEGIN
     END IF;
     IF b.start_time <= d.reported_at THEN
         RAISE EXCEPTION 'Buchung % beginnt nicht nach der Meldung %', NEW.booking_id, NEW.report_id;
+    END IF;
+    IF NEW.reassigned_at < d.reported_at THEN
+        RAISE EXCEPTION 'Umbuchung liegt zeitlich vor der Meldung %', NEW.report_id;
     END IF;
     -- die Buchung zeigt beim Anlegen noch auf das beschädigte Fahrzeug,
     -- danach wird booking.vehicle_id auf das Ersatzfahrzeug gesetzt
